@@ -1,0 +1,1935 @@
+openapi: 3.1.0
+info:
+  title: Need a Hero API
+  description: |
+    REST API for the Need a Hero freelancer marketplace.
+
+    ## Authentication
+    All endpoints except those marked (public) require a Bearer token (Keycloak JWT).
+    The token is obtained via Keycloak OIDC login on the frontend and passed in the
+    `Authorization: Bearer <token>` header.
+
+    ## Roles
+    - **CUSTOMER**: Can post jobs, review proposals, accept, pay, leave reviews
+    - **HERO**: Can browse jobs, submit proposals, receive payments, build profile
+    - **ADMIN**: Full platform management access
+
+    ## Pagination
+    List endpoints return `PagedResponse<T>` with query params `page` (0-based) and `size` (default 20).
+
+    ## Errors
+    All errors follow the standard Spring Boot error format.
+  version: 1.0.0
+  contact:
+    name: Need a Hero
+    email: info@needahero.it
+
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local development
+  - url: https://www.needahero.it/api/v1
+    description: Production
+
+tags:
+  - name: Auth
+    description: User sync and profile
+  - name: Categories
+    description: Job categories and skills (public)
+  - name: Jobs
+    description: Job request management
+  - name: Proposals
+    description: Proposal submission and management
+  - name: Heroes
+    description: Hero profiles and search
+  - name: Chat
+    description: Conversations and messaging
+  - name: Payments
+    description: Stripe Connect escrow payments
+  - name: Reviews
+    description: Post-job reviews and ratings
+  - name: Admin
+    description: Platform administration (ADMIN role)
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ──────────────────────────────────────────────
+  # Auth / User
+  # ──────────────────────────────────────────────
+  /auth/sync:
+    post:
+      tags: [Auth]
+      operationId: syncUser
+      summary: Sync current Keycloak user to local database
+      description: |
+        Called on first login or when user data may have changed.
+        Creates a local User record from JWT claims if it doesn't exist,
+        or updates email/name if changed in Keycloak.
+      responses:
+        '200':
+          description: User synced successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+
+  /users/me:
+    get:
+      tags: [Auth]
+      operationId: getCurrentUser
+      summary: Get current user profile
+      responses:
+        '200':
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+    put:
+      tags: [Auth]
+      operationId: updateCurrentUser
+      summary: Update current user profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserRequest'
+      responses:
+        '200':
+          description: Updated user profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+
+  # ──────────────────────────────────────────────
+  # Categories & Skills
+  # ──────────────────────────────────────────────
+  /categories:
+    get:
+      tags: [Categories]
+      operationId: listCategories
+      summary: List all categories
+      security: []
+      responses:
+        '200':
+          description: All categories ordered by sortOrder
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CategoryResponse'
+
+  /categories/{categoryId}/skills:
+    get:
+      tags: [Categories]
+      operationId: listSkillsByCategory
+      summary: List skills in a category
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CategoryId'
+      responses:
+        '200':
+          description: Skills in the category
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SkillResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ──────────────────────────────────────────────
+  # Jobs
+  # ──────────────────────────────────────────────
+  /jobs:
+    get:
+      tags: [Jobs]
+      operationId: searchJobs
+      summary: Search and list open jobs
+      security: []
+      parameters:
+        - name: categoryId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: skillIds
+          in: query
+          schema:
+            type: array
+            items:
+              type: string
+              format: uuid
+        - name: city
+          in: query
+          schema:
+            type: string
+        - name: province
+          in: query
+          schema:
+            type: string
+        - name: remote
+          in: query
+          schema:
+            type: boolean
+        - name: budgetMin
+          in: query
+          schema:
+            type: number
+        - name: budgetMax
+          in: query
+          schema:
+            type: number
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/JobStatus'
+        - name: search
+          in: query
+          description: Free-text search in title and description
+          schema:
+            type: string
+        - name: sort
+          in: query
+          description: Sort field (createdAt, budgetMax, budgetMin)
+          schema:
+            type: string
+            default: createdAt
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Paginated job list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedJobResponse'
+
+    post:
+      tags: [Jobs]
+      operationId: createJob
+      summary: Create a new job request
+      description: Requires CUSTOMER role. Job is created in DRAFT status.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJobRequest'
+      responses:
+        '201':
+          description: Job created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /jobs/{jobId}:
+    get:
+      tags: [Jobs]
+      operationId: getJob
+      summary: Get job details
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Job details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobDetailResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Jobs]
+      operationId: updateJob
+      summary: Update a job request
+      description: Only the owning customer can update. Only while DRAFT or OPEN.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateJobRequest'
+      responses:
+        '200':
+          description: Updated job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /jobs/{jobId}/publish:
+    post:
+      tags: [Jobs]
+      operationId: publishJob
+      summary: Publish a draft job (DRAFT -> OPEN)
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Job published
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /jobs/{jobId}/cancel:
+    post:
+      tags: [Jobs]
+      operationId: cancelJob
+      summary: Cancel a job
+      description: Customer can cancel their own job. If IN_PROGRESS, triggers refund.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Job cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /jobs/{jobId}/complete:
+    post:
+      tags: [Jobs]
+      operationId: completeJob
+      summary: Mark job as completed
+      description: |
+        Customer confirms the work is done. Triggers escrow release:
+        payment is transferred to the hero minus platform commission.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Job completed, payment released
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /jobs/my:
+    get:
+      tags: [Jobs]
+      operationId: getMyJobs
+      summary: List jobs posted by the current customer
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/JobStatus'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: My jobs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedJobResponse'
+
+  # ──────────────────────────────────────────────
+  # Proposals
+  # ──────────────────────────────────────────────
+  /jobs/{jobId}/proposals:
+    get:
+      tags: [Proposals]
+      operationId: listProposalsForJob
+      summary: List proposals for a job
+      description: Only the owning customer can see proposals for their job.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Proposals for the job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedProposalResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+    post:
+      tags: [Proposals]
+      operationId: submitProposal
+      summary: Submit a proposal for a job
+      description: Requires HERO role. One proposal per hero per job.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProposalRequest'
+      responses:
+        '201':
+          description: Proposal submitted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Already submitted a proposal for this job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /proposals/my:
+    get:
+      tags: [Proposals]
+      operationId: getMyProposals
+      summary: List proposals submitted by the current hero
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/ProposalStatus'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: My proposals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedProposalResponse'
+
+  /proposals/{proposalId}/accept:
+    post:
+      tags: [Proposals]
+      operationId: acceptProposal
+      summary: Accept a proposal
+      description: |
+        Customer accepts a proposal. This:
+        1. Sets the proposal to ACCEPTED
+        2. Sets all other proposals for the job to REJECTED
+        3. Transitions the job to IN_PROGRESS
+        4. Creates a conversation between customer and hero
+      parameters:
+        - $ref: '#/components/parameters/ProposalId'
+      responses:
+        '200':
+          description: Proposal accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /proposals/{proposalId}/reject:
+    post:
+      tags: [Proposals]
+      operationId: rejectProposal
+      summary: Reject a proposal
+      parameters:
+        - $ref: '#/components/parameters/ProposalId'
+      responses:
+        '200':
+          description: Proposal rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /proposals/{proposalId}:
+    delete:
+      tags: [Proposals]
+      operationId: withdrawProposal
+      summary: Withdraw a proposal
+      description: Hero can withdraw their own proposal while it's PENDING.
+      parameters:
+        - $ref: '#/components/parameters/ProposalId'
+      responses:
+        '204':
+          description: Proposal withdrawn
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ──────────────────────────────────────────────
+  # Heroes
+  # ──────────────────────────────────────────────
+  /heroes:
+    get:
+      tags: [Heroes]
+      operationId: searchHeroes
+      summary: Search and browse heroes
+      security: []
+      parameters:
+        - name: categoryId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: skillIds
+          in: query
+          schema:
+            type: array
+            items:
+              type: string
+              format: uuid
+        - name: city
+          in: query
+          schema:
+            type: string
+        - name: province
+          in: query
+          schema:
+            type: string
+        - name: minRating
+          in: query
+          schema:
+            type: number
+            minimum: 1
+            maximum: 5
+        - name: search
+          in: query
+          description: Free-text search in name, headline, bio
+          schema:
+            type: string
+        - name: sort
+          in: query
+          description: Sort field (averageRating, completedJobs, createdAt)
+          schema:
+            type: string
+            default: averageRating
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Paginated hero list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedHeroResponse'
+
+  /heroes/{heroId}:
+    get:
+      tags: [Heroes]
+      operationId: getHeroProfile
+      summary: Get public hero profile
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/HeroId'
+      responses:
+        '200':
+          description: Hero profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeroProfileResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /heroes/profile:
+    get:
+      tags: [Heroes]
+      operationId: getOwnHeroProfile
+      summary: Get own hero profile
+      responses:
+        '200':
+          description: Own hero profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeroProfileResponse'
+        '404':
+          description: No hero profile exists yet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    post:
+      tags: [Heroes]
+      operationId: createHeroProfile
+      summary: Create hero profile
+      description: |
+        Any authenticated user can become a hero by creating a profile.
+        This upgrades the user's role to HERO.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateHeroProfileRequest'
+      responses:
+        '201':
+          description: Hero profile created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeroProfileResponse'
+        '409':
+          description: Hero profile already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    put:
+      tags: [Heroes]
+      operationId: updateHeroProfile
+      summary: Update own hero profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateHeroProfileRequest'
+      responses:
+        '200':
+          description: Updated hero profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeroProfileResponse'
+
+  /heroes/stripe/onboard:
+    post:
+      tags: [Heroes]
+      operationId: startStripeOnboarding
+      summary: Start Stripe Connect onboarding
+      description: |
+        Creates a Stripe Connect Express account (if not exists) and returns
+        an onboarding URL. The hero is redirected to Stripe to complete
+        identity verification and bank account setup.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StripeOnboardRequest'
+      responses:
+        '200':
+          description: Stripe onboarding URL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StripeOnboardResponse'
+
+  /heroes/stripe/status:
+    get:
+      tags: [Heroes]
+      operationId: getStripeOnboardingStatus
+      summary: Check Stripe onboarding completion status
+      responses:
+        '200':
+          description: Onboarding status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StripeStatusResponse'
+
+  # ──────────────────────────────────────────────
+  # Chat
+  # ──────────────────────────────────────────────
+  /conversations:
+    get:
+      tags: [Chat]
+      operationId: listConversations
+      summary: List my conversations
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: My conversations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedConversationResponse'
+
+  /jobs/{jobId}/conversations:
+    post:
+      tags: [Chat]
+      operationId: startConversation
+      summary: Start or get a conversation about a job
+      description: |
+        Creates a conversation between the current user and the other party
+        for the given job. Returns the existing conversation if one already exists.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartConversationRequest'
+      responses:
+        '200':
+          description: Existing conversation returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationResponse'
+        '201':
+          description: New conversation created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationResponse'
+
+  /conversations/{conversationId}/messages:
+    get:
+      tags: [Chat]
+      operationId: getMessages
+      summary: Get messages in a conversation
+      description: Returns messages ordered by createdAt ascending. Marks messages as read.
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Messages in conversation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedMessageResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+    post:
+      tags: [Chat]
+      operationId: sendMessage
+      summary: Send a message in a conversation
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessageRequest'
+      responses:
+        '201':
+          description: Message sent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ──────────────────────────────────────────────
+  # Payments
+  # ──────────────────────────────────────────────
+  /payments/jobs/{jobId}/intent:
+    post:
+      tags: [Payments]
+      operationId: createPaymentIntent
+      summary: Create a payment intent for escrow
+      description: |
+        Customer initiates payment after accepting a proposal.
+        Returns a Stripe clientSecret for the frontend to confirm payment
+        using Stripe Elements.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Payment intent created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentIntentResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Payment already exists for this job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /payments/jobs/{jobId}:
+    get:
+      tags: [Payments]
+      operationId: getPaymentForJob
+      summary: Get payment status for a job
+      description: Accessible by the job's customer or the accepted hero.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Payment details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /webhooks/stripe:
+    post:
+      tags: [Payments]
+      operationId: handleStripeWebhook
+      summary: Stripe webhook endpoint
+      description: |
+        Handles Stripe webhook events. Verifies the webhook signature
+        using the Stripe-Signature header. No Bearer auth required.
+      security: []
+      parameters:
+        - name: Stripe-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: string
+              description: Raw Stripe event JSON
+      responses:
+        '200':
+          description: Webhook processed
+        '400':
+          description: Invalid signature or event
+
+  # ──────────────────────────────────────────────
+  # Reviews
+  # ──────────────────────────────────────────────
+  /jobs/{jobId}/reviews:
+    post:
+      tags: [Reviews]
+      operationId: createReview
+      summary: Leave a review after job completion
+      description: |
+        Only the customer can review, and only after the job is COMPLETED.
+        One review per job.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateReviewRequest'
+      responses:
+        '201':
+          description: Review created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewResponse'
+        '409':
+          description: Review already exists for this job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /heroes/{heroId}/reviews:
+    get:
+      tags: [Reviews]
+      operationId: listHeroReviews
+      summary: List reviews for a hero
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/HeroId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Reviews for the hero
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedReviewResponse'
+
+  # ──────────────────────────────────────────────
+  # Admin
+  # ──────────────────────────────────────────────
+  /admin/dashboard:
+    get:
+      tags: [Admin]
+      operationId: getAdminDashboard
+      summary: Get platform dashboard stats
+      description: Requires ADMIN role.
+      responses:
+        '200':
+          description: Dashboard statistics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminDashboardResponse'
+
+  /admin/jobs:
+    get:
+      tags: [Admin]
+      operationId: adminListJobs
+      summary: List all jobs with filters
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/JobStatus'
+        - name: search
+          in: query
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: All jobs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedJobResponse'
+
+  /admin/jobs/{jobId}/cancel:
+    post:
+      tags: [Admin]
+      operationId: adminCancelJob
+      summary: Admin-cancel a job
+      description: Admin force-cancels a job. Triggers refund if payment exists.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Job cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+
+  /admin/payments:
+    get:
+      tags: [Admin]
+      operationId: adminListPayments
+      summary: List all payments
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: All payments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedPaymentResponse'
+
+  /admin/payments/{paymentId}/refund:
+    post:
+      tags: [Admin]
+      operationId: adminRefundPayment
+      summary: Admin-initiated refund
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Payment refunded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+
+  /admin/users:
+    get:
+      tags: [Admin]
+      operationId: adminListUsers
+      summary: List all users
+      parameters:
+        - name: role
+          in: query
+          schema:
+            $ref: '#/components/schemas/UserRole'
+        - name: search
+          in: query
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: All users
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedUserResponse'
+
+# ════════════════════════════════════════════════
+# Components
+# ════════════════════════════════════════════════
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Keycloak-issued JWT token
+
+  # ──────────────────────────────────────────────
+  # Parameters
+  # ──────────────────────────────────────────────
+  parameters:
+    Page:
+      name: page
+      in: query
+      description: Page number (0-based)
+      schema:
+        type: integer
+        default: 0
+        minimum: 0
+    Size:
+      name: size
+      in: query
+      description: Page size
+      schema:
+        type: integer
+        default: 20
+        minimum: 1
+        maximum: 100
+    JobId:
+      name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ProposalId:
+      name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    HeroId:
+      name: heroId
+      in: path
+      required: true
+      description: The User ID (not HeroProfile ID) of the hero
+      schema:
+        type: string
+        format: uuid
+    CategoryId:
+      name: categoryId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ConversationId:
+      name: conversationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  # ──────────────────────────────────────────────
+  # Responses (errors)
+  # ──────────────────────────────────────────────
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationErrorResponse'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Invalid state transition or business rule violation
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  # ──────────────────────────────────────────────
+  # Schemas
+  # ──────────────────────────────────────────────
+  schemas:
+
+    # ── Enums ──────────────────────────────────
+    UserRole:
+      type: string
+      enum: [CUSTOMER, HERO, ADMIN]
+
+    JobStatus:
+      type: string
+      enum: [DRAFT, OPEN, IN_PROGRESS, COMPLETED, CANCELLED, DISPUTED]
+
+    ProposalStatus:
+      type: string
+      enum: [PENDING, ACCEPTED, REJECTED, WITHDRAWN]
+
+    PaymentStatus:
+      type: string
+      enum: [PENDING, ESCROW_HELD, RELEASED, REFUNDED, FAILED]
+
+    # ── Error ──────────────────────────────────
+    ErrorResponse:
+      type: object
+      required: [timestamp, status, error, message, path]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        status:
+          type: integer
+          example: 404
+        error:
+          type: string
+          example: Not Found
+        message:
+          type: string
+          example: Job not found with id 123e4567-e89b-12d3-a456-426614174000
+        path:
+          type: string
+          example: /api/v1/jobs/123e4567-e89b-12d3-a456-426614174000
+
+    ValidationErrorResponse:
+      type: object
+      required: [timestamp, status, error, message, path, fieldErrors]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        status:
+          type: integer
+          example: 400
+        error:
+          type: string
+          example: Bad Request
+        message:
+          type: string
+          example: Validation failed
+        path:
+          type: string
+        fieldErrors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          example: title
+        message:
+          type: string
+          example: must not be blank
+        rejectedValue:
+          description: The value that was rejected (nullable)
+
+    # ── Pagination ─────────────────────────────
+    PagedResponse:
+      type: object
+      description: Generic paged response wrapper. Concrete types below.
+      required: [content, page, size, totalElements, totalPages, last]
+      properties:
+        content:
+          type: array
+          items: {}
+        page:
+          type: integer
+          description: Current page number (0-based)
+        size:
+          type: integer
+          description: Page size
+        totalElements:
+          type: integer
+          format: int64
+          description: Total number of elements across all pages
+        totalPages:
+          type: integer
+          description: Total number of pages
+        last:
+          type: boolean
+          description: Whether this is the last page
+
+    PagedJobResponse:
+      allOf:
+        - $ref: '#/components/schemas/PagedResponse'
+        - type: object
+          properties:
+            content:
+              type: array
+              items:
+                $ref: '#/components/schemas/JobResponse'
+
+    PagedProposalResponse:
+      allOf:
+        - $ref: '#/components/schemas/PagedResponse'
+        - type: object
+          properties:
+            content:
+              type: array
+              items:
+                $ref: '#/components/schemas/ProposalResponse'
+
+    PagedHeroResponse:
+      allOf:
+        - $ref: '#/components/schemas/PagedResponse'
+        - type: object
+          properties:
+            content:
+              type: array
+              items:
+                $ref: '#/components/schemas/HeroSearchResponse'
+
+    PagedConversationResponse:
+      allOf:
+        - $ref: '#/components/schemas/PagedResponse'
+        - type: object
+          properties:
+            content:
+              type: array
+              items:
+                $ref: '#/components/schemas/ConversationResponse'
+
+    PagedMessageResponse:
+      allOf:
+        - $ref: '#/components/schemas/PagedResponse'
+        - type: object
+          properties:
+            content:
+              type: array
+              items:
+                $ref: '#/components/schemas/MessageResponse'
+
+    PagedReviewResponse:
+      allOf:
+        - $ref: '#/components/schemas/PagedResponse'
+        - type: object
+          properties:
+            content:
+              type: array
+              items:
+                $ref: '#/components/schemas/ReviewResponse'
+
+    PagedPaymentResponse:
+      allOf:
+        - $ref: '#/components/schemas/PagedResponse'
+        - type: object
+          properties:
+            content:
+              type: array
+              items:
+                $ref: '#/components/schemas/PaymentResponse'
+
+    PagedUserResponse:
+      allOf:
+        - $ref: '#/components/schemas/PagedResponse'
+        - type: object
+          properties:
+            content:
+              type: array
+              items:
+                $ref: '#/components/schemas/UserResponse'
+
+    # ── User ───────────────────────────────────
+    UserResponse:
+      type: object
+      required: [id, email, firstName, lastName, role, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        firstName:
+          type: string
+        lastName:
+          type: string
+        phone:
+          type: string
+        avatarUrl:
+          type: string
+          format: uri
+        role:
+          $ref: '#/components/schemas/UserRole'
+        hasHeroProfile:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+
+    UpdateUserRequest:
+      type: object
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        phone:
+          type: string
+          maxLength: 20
+        avatarUrl:
+          type: string
+          format: uri
+
+    UserSummary:
+      type: object
+      description: Compact user info for embedding in other responses
+      required: [id, firstName, lastName]
+      properties:
+        id:
+          type: string
+          format: uuid
+        firstName:
+          type: string
+        lastName:
+          type: string
+        avatarUrl:
+          type: string
+          format: uri
+
+    # ── Category / Skill ───────────────────────
+    CategoryResponse:
+      type: object
+      required: [id, name, sortOrder]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        iconUrl:
+          type: string
+          format: uri
+        sortOrder:
+          type: integer
+        skillCount:
+          type: integer
+
+    SkillResponse:
+      type: object
+      required: [id, name, categoryId]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        categoryId:
+          type: string
+          format: uuid
+
+    # ── Job ────────────────────────────────────
+    CreateJobRequest:
+      type: object
+      required: [title, description, categoryId]
+      properties:
+        title:
+          type: string
+          minLength: 5
+          maxLength: 200
+        description:
+          type: string
+          minLength: 20
+          maxLength: 4000
+        categoryId:
+          type: string
+          format: uuid
+        skillIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 10
+        city:
+          type: string
+          maxLength: 100
+        province:
+          type: string
+          maxLength: 100
+        remote:
+          type: boolean
+          default: false
+        budgetMin:
+          type: number
+          minimum: 0
+        budgetMax:
+          type: number
+          minimum: 0
+
+    UpdateJobRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 5
+          maxLength: 200
+        description:
+          type: string
+          minLength: 20
+          maxLength: 4000
+        categoryId:
+          type: string
+          format: uuid
+        skillIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 10
+        city:
+          type: string
+          maxLength: 100
+        province:
+          type: string
+          maxLength: 100
+        remote:
+          type: boolean
+        budgetMin:
+          type: number
+          minimum: 0
+        budgetMax:
+          type: number
+          minimum: 0
+
+    JobResponse:
+      type: object
+      required: [id, title, description, status, customer, category, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        description:
+          type: string
+        status:
+          $ref: '#/components/schemas/JobStatus'
+        customer:
+          $ref: '#/components/schemas/UserSummary'
+        category:
+          $ref: '#/components/schemas/CategoryResponse'
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillResponse'
+        city:
+          type: string
+        province:
+          type: string
+        remote:
+          type: boolean
+        budgetMin:
+          type: number
+        budgetMax:
+          type: number
+        proposalCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    JobDetailResponse:
+      description: Extended job response including accepted proposal info
+      allOf:
+        - $ref: '#/components/schemas/JobResponse'
+        - type: object
+          properties:
+            acceptedProposal:
+              $ref: '#/components/schemas/ProposalResponse'
+            payment:
+              $ref: '#/components/schemas/PaymentResponse'
+
+    # ── Proposal ───────────────────────────────
+    CreateProposalRequest:
+      type: object
+      required: [coverLetter, proposedPrice]
+      properties:
+        coverLetter:
+          type: string
+          minLength: 50
+          maxLength: 3000
+        proposedPrice:
+          type: number
+          minimum: 1
+        estimatedDays:
+          type: integer
+          minimum: 1
+
+    ProposalResponse:
+      type: object
+      required: [id, jobId, hero, coverLetter, proposedPrice, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        jobId:
+          type: string
+          format: uuid
+        jobTitle:
+          type: string
+        hero:
+          $ref: '#/components/schemas/HeroSummary'
+        coverLetter:
+          type: string
+        proposedPrice:
+          type: number
+        estimatedDays:
+          type: integer
+        status:
+          $ref: '#/components/schemas/ProposalStatus'
+        createdAt:
+          type: string
+          format: date-time
+
+    # ── Hero Profile ───────────────────────────
+    CreateHeroProfileRequest:
+      type: object
+      required: [headline, bio, city, province]
+      properties:
+        headline:
+          type: string
+          minLength: 5
+          maxLength: 200
+        bio:
+          type: string
+          minLength: 20
+          maxLength: 2000
+        city:
+          type: string
+          maxLength: 100
+        province:
+          type: string
+          maxLength: 100
+        hourlyRate:
+          type: number
+          minimum: 0
+        skillIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 20
+
+    UpdateHeroProfileRequest:
+      type: object
+      properties:
+        headline:
+          type: string
+          minLength: 5
+          maxLength: 200
+        bio:
+          type: string
+          minLength: 20
+          maxLength: 2000
+        city:
+          type: string
+          maxLength: 100
+        province:
+          type: string
+          maxLength: 100
+        hourlyRate:
+          type: number
+          minimum: 0
+        skillIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 20
+
+    HeroProfileResponse:
+      type: object
+      required: [id, userId, firstName, lastName, headline, bio, city, province, averageRating, totalReviews, completedJobs, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+        avatarUrl:
+          type: string
+          format: uri
+        headline:
+          type: string
+        bio:
+          type: string
+        city:
+          type: string
+        province:
+          type: string
+        hourlyRate:
+          type: number
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillResponse'
+        averageRating:
+          type: number
+        totalReviews:
+          type: integer
+        completedJobs:
+          type: integer
+        stripeOnboardingComplete:
+          type: boolean
+          description: Only included for the hero's own profile
+        createdAt:
+          type: string
+          format: date-time
+
+    HeroSearchResponse:
+      type: object
+      description: Compact hero info for search results
+      required: [userId, firstName, lastName, headline, city, province, averageRating, totalReviews, completedJobs]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        firstName:
+          type: string
+        lastName:
+          type: string
+        avatarUrl:
+          type: string
+          format: uri
+        headline:
+          type: string
+        city:
+          type: string
+        province:
+          type: string
+        hourlyRate:
+          type: number
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillResponse'
+        averageRating:
+          type: number
+        totalReviews:
+          type: integer
+        completedJobs:
+          type: integer
+
+    HeroSummary:
+      type: object
+      description: Compact hero info for embedding in proposals
+      required: [userId, firstName, lastName, headline, averageRating, completedJobs]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        firstName:
+          type: string
+        lastName:
+          type: string
+        avatarUrl:
+          type: string
+          format: uri
+        headline:
+          type: string
+        averageRating:
+          type: number
+        completedJobs:
+          type: integer
+
+    # ── Stripe ─────────────────────────────────
+    StripeOnboardRequest:
+      type: object
+      required: [returnUrl, refreshUrl]
+      properties:
+        returnUrl:
+          type: string
+          format: uri
+          description: URL to redirect to after onboarding is complete
+        refreshUrl:
+          type: string
+          format: uri
+          description: URL to redirect to if the link expires
+
+    StripeOnboardResponse:
+      type: object
+      required: [onboardingUrl]
+      properties:
+        onboardingUrl:
+          type: string
+          format: uri
+          description: Stripe-hosted onboarding URL to redirect the hero to
+
+    StripeStatusResponse:
+      type: object
+      required: [hasAccount, chargesEnabled, payoutsEnabled, onboardingComplete]
+      properties:
+        hasAccount:
+          type: boolean
+        chargesEnabled:
+          type: boolean
+        payoutsEnabled:
+          type: boolean
+        onboardingComplete:
+          type: boolean
+
+    # ── Payment ────────────────────────────────
+    PaymentIntentResponse:
+      type: object
+      required: [paymentId, clientSecret, amount, currency]
+      properties:
+        paymentId:
+          type: string
+          format: uuid
+          description: Local payment entity ID
+        clientSecret:
+          type: string
+          description: Stripe PaymentIntent client secret for frontend confirmation
+        amount:
+          type: number
+          description: Total amount in EUR
+        platformFee:
+          type: number
+          description: Platform commission amount
+        heroAmount:
+          type: number
+          description: Amount the hero will receive
+        currency:
+          type: string
+          example: eur
+
+    PaymentResponse:
+      type: object
+      required: [id, jobId, amount, platformFee, heroAmount, currency, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        jobId:
+          type: string
+          format: uuid
+        customer:
+          $ref: '#/components/schemas/UserSummary'
+        hero:
+          $ref: '#/components/schemas/UserSummary'
+        amount:
+          type: number
+          description: Total amount paid by customer
+        platformFee:
+          type: number
+          description: Platform commission
+        heroAmount:
+          type: number
+          description: Amount transferred to hero
+        currency:
+          type: string
+          example: eur
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    # ── Chat ───────────────────────────────────
+    StartConversationRequest:
+      type: object
+      required: [otherUserId]
+      properties:
+        otherUserId:
+          type: string
+          format: uuid
+          description: The ID of the other participant (hero or customer)
+
+    ConversationResponse:
+      type: object
+      required: [id, jobId, jobTitle, otherParticipant, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        jobId:
+          type: string
+          format: uuid
+        jobTitle:
+          type: string
+        otherParticipant:
+          $ref: '#/components/schemas/UserSummary'
+        lastMessage:
+          $ref: '#/components/schemas/MessageResponse'
+        unreadCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+
+    SendMessageRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 4000
+
+    MessageResponse:
+      type: object
+      required: [id, conversationId, sender, content, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversationId:
+          type: string
+          format: uuid
+        sender:
+          $ref: '#/components/schemas/UserSummary'
+        content:
+          type: string
+        readByRecipient:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+
+    # ── Review ─────────────────────────────────
+    CreateReviewRequest:
+      type: object
+      required: [rating]
+      properties:
+        rating:
+          type: integer
+          minimum: 1
+          maximum: 5
+        comment:
+          type: string
+          maxLength: 2000
+
+    ReviewResponse:
+      type: object
+      required: [id, jobId, reviewer, hero, rating, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        jobId:
+          type: string
+          format: uuid
+        jobTitle:
+          type: string
+        reviewer:
+          $ref: '#/components/schemas/UserSummary'
+        hero:
+          $ref: '#/components/schemas/UserSummary'
+        rating:
+          type: integer
+        comment:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    # ── Admin ──────────────────────────────────
+    AdminDashboardResponse:
+      type: object
+      required: [totalUsers, totalHeroes, totalCustomers, totalJobs, openJobs, inProgressJobs, completedJobs, totalPayments, totalRevenue, totalPlatformFees]
+      properties:
+        totalUsers:
+          type: integer
+        totalHeroes:
+          type: integer
+        totalCustomers:
+          type: integer
+        totalJobs:
+          type: integer
+        openJobs:
+          type: integer
+        inProgressJobs:
+          type: integer
+        completedJobs:
+          type: integer
+        totalPayments:
+          type: integer
+        totalRevenue:
+          type: number
+          description: Total money transacted through the platform
+        totalPlatformFees:
+          type: number
+          description: Total commission earned by the platform
